@@ -10,6 +10,7 @@ class Song {
   @Index(unique: true)
   late String path;
 
+  @Index(type: IndexType.value, caseSensitive: false)
   late String title;
 
   @Index()
@@ -127,19 +128,25 @@ class PlayEvent {
   late DateTime playedAt;
 
   /// Origin and stable identity when this event is shared through analytics
-  /// sync. Kept separate from the local Isar id, which is not portable.
+  /// sync. [syncSequence] is indexed with [deviceId] for cursor-bounded reads.
+  @Index(composite: [CompositeIndex('syncSequence')])
   String? deviceId;
+  int? syncSequence;
   String? syncEventKey;
 }
 
-/// Durable sync-key tombstones keep re-imports idempotent even after old
-/// PlayEvent rows are pruned from the bounded listening-history collection.
+/// Durable sync-key tombstones keep re-imports idempotent after old events
+/// are pruned from the bounded listening-history collection.
 @collection
 class AnalyticsSyncKey {
   Id id = Isar.autoIncrement;
 
   @Index(unique: true)
   late String key;
+
+  @Index(composite: [CompositeIndex('sequence')])
+  late String deviceId;
+  late int sequence;
 }
 
 /// Last fully accepted event sequence from a Connect peer.

@@ -363,7 +363,7 @@ class ConnectRuntime extends ChangeNotifier {
           Object error,
           StackTrace stack,
         ) {
-          LoggerHelper.write(
+          return LoggerHelper.write(
             'Connect analytics sync request failed for ${device.deviceName}.',
             error,
             stack,
@@ -450,9 +450,13 @@ class ConnectRuntime extends ChangeNotifier {
       send: (message) async {
         if (session?.socket.isOpen == true) {
           session!.socket.add(jsonEncode(message));
-        } else if (pairing.hasAuthenticatedDevice(deviceId)) {
-          await pairing.sendToAuthenticatedDevice(deviceId, message);
-        } else {
+          return;
+        }
+        final sent = await pairing.trySendToAuthenticatedDevice(
+          deviceId,
+          message,
+        );
+        if (!sent) {
           throw StateError('The Looper Connect peer disconnected.');
         }
       },
@@ -664,7 +668,10 @@ class ConnectRuntime extends ChangeNotifier {
         peerDeviceId: session.device.deviceId,
         message: message,
         send: (reply) async {
-          if (session.socket.isOpen) session.socket.add(jsonEncode(reply));
+          if (!session.socket.isOpen) {
+            throw StateError('The Looper Connect peer disconnected.');
+          }
+          session.socket.add(jsonEncode(reply));
         },
       );
       return;
@@ -1214,8 +1221,15 @@ class ConnectRuntime extends ChangeNotifier {
         localDeviceId: (await identity.load()).deviceId,
         peerDeviceId: sourceDeviceId,
         message: message,
-        send: (reply) =>
-            pairing.sendToAuthenticatedDevice(sourceDeviceId, reply),
+        send: (reply) async {
+          final sent = await pairing.trySendToAuthenticatedDevice(
+            sourceDeviceId,
+            reply,
+          );
+          if (!sent) {
+            throw StateError('The Looper Connect peer disconnected.');
+          }
+        },
       );
       return;
     }

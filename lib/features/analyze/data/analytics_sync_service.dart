@@ -24,27 +24,12 @@ class AnalyticsSyncService {
   }) async {
     final cursor = await _readCursor(peerDeviceId);
     if (!force && _outstandingRequests[peerDeviceId] == cursor) return;
-    _outstandingRequests[peerDeviceId] = cursor;
-    try {
-      await send({
-        'type': 'analytics_sync_request',
-        'version': AnalyticsSyncDelta.version,
-        'cursor': cursor,
-        'originDeviceId': localDeviceId,
-      });
-    } catch (error, stack) {
-      if (_outstandingRequests[peerDeviceId] == cursor) {
-        _outstandingRequests.remove(peerDeviceId);
-      }
-      await LoggerHelper.write(
-        'Analytics sync request to $peerDeviceId failed at cursor $cursor.',
-        error,
-        stack,
-      );
-      rethrow;
-    }
-    await LoggerHelper.write(
-      'Analytics sync request sent to $peerDeviceId at cursor $cursor.',
+    await _requestAtCursor(
+      localDeviceId,
+      peerDeviceId,
+      cursor,
+      send,
+      force: force,
     );
   }
 
@@ -97,25 +82,50 @@ class AnalyticsSyncService {
       );
       return;
     }
-    final source = await _prepareLocalSource(localDeviceId);
-    final eligible = source.events
-        .where((event) => event.sequence! > cursor)
-        .toList(growable: false);
-    final page = eligible.take(_pageSize).toList(growable: false);
-    final nextCursor = page.isNotEmpty
-        ? page.last.sequence!
-        : (source.highWater > cursor ? source.highWater : cursor);
+
+    final isar = DbService.isar;
+    final highWater = await _prepareLocalSource(localDeviceId);
+    final candidates = await isar.playEvents
+        .where()
+        .deviceIdEqualToSyncSequenceGreaterThan(localDeviceId, cursor)
+        .sortBySyncSequence()
+        .limit(_pageSize + 1)
+        .findAll();
+    final hasMore = candidates.length > _pageSize;
+    final page = candidates.take(_pageSize).toList(growable: false);
+    final pageCursor = page.isEmpty ? cursor : page.last.syncSequence!;
+    // Advance over tombstones for local events which have since aged out of
+    // PlayEvent. The indexed event range proves there are no live rows skipped.
+    final nextCursor = hasMore
+        ? pageCursor
+        : (highWater > pageCursor ? highWater : pageCursor);
     final delta = AnalyticsSyncDelta(
       deviceId: localDeviceId,
       afterCursor: cursor,
       nextCursor: nextCursor,
-      hasMore: eligible.length > page.length,
-      events: page,
+      hasMore: hasMore,
+      events: page
+          .map(
+            (event) => AnalyticsSyncEvent(
+              key: event.syncEventKey!,
+              deviceId: localDeviceId,
+              sequence: event.syncSequence!,
+              timestamp: event.playedAt,
+              durationPlayedMs: event.listenedMs < 0 ? 0 : event.listenedMs,
+              track: AnalyticsTrack(
+                title: event.songTitle,
+                artist: event.artist,
+                album: event.album,
+                durationMs: event.durationMs,
+              ),
+            ),
+          )
+          .toList(growable: false),
     );
     await send(delta.toMessage());
     await LoggerHelper.write(
       'Analytics sync delta sent to $peerDeviceId: '
-      '${page.length} events, $cursor→$nextCursor, more=${delta.hasMore}.',
+      '${page.length} events, $cursor→$nextCursor, more=$hasMore.',
     );
   }
 
@@ -149,38 +159,36 @@ class AnalyticsSyncService {
     final isar = DbService.isar;
     late AnalyticsDeltaApplyPlan plan;
     await isar.writeTxn(() async {
-      final cursors = await isar.analyticsSyncCursors.where().findAll();
-      final storedCursor = cursors
-          .where((entry) => entry.peerDeviceId == peerDeviceId)
-          .firstOrNull;
+      final storedCursor = await isar.analyticsSyncCursors
+          .where()
+          .peerDeviceIdEqualTo(peerDeviceId)
+          .findFirst();
       final currentCursor = storedCursor?.cursor ?? 0;
-      final existingEvents = await isar.playEvents.where().findAll();
-      final existingKeys = existingEvents
-          .map((event) => event.syncEventKey)
-          .whereType<String>()
-          .toSet();
-      existingKeys.addAll(
-        (await isar.analyticsSyncKeys.where().findAll()).map(
-          (entry) => entry.key,
-        ),
-      );
+      final existingKeys = <String>{};
+      for (final event in delta.events) {
+        if (existingKeys.contains(event.key)) continue;
+        final existing = await isar.analyticsSyncKeys
+            .where()
+            .keyEqualTo(event.key)
+            .findFirst();
+        if (existing != null) existingKeys.add(event.key);
+      }
       plan = planAnalyticsDeltaApply(
         currentCursor: currentCursor,
         delta: delta,
         existingKeys: existingKeys,
       );
 
-      final songs = await isar.songs.where().findAll();
-      final songsByCanonicalTrack = <String, Song>{};
-      for (final song in songs) {
-        songsByCanonicalTrack.putIfAbsent(_canonicalSongKey(song), () => song);
-      }
-
       final importedEvents = <PlayEvent>[];
       final importedKeys = <AnalyticsSyncKey>[];
       final changedSongs = <int, Song>{};
+      final songLookup = <String, Song?>{};
       for (final event in plan.newEvents) {
-        final song = songsByCanonicalTrack[event.track.canonicalKey];
+        final canonicalKey = event.track.canonicalKey;
+        final song = songLookup.containsKey(canonicalKey)
+            ? songLookup[canonicalKey]
+            : await _findSongByMetadata(isar, event.track);
+        songLookup[canonicalKey] = song;
         importedEvents.add(
           PlayEvent()
             ..songId = song?.id
@@ -192,9 +200,15 @@ class AnalyticsSyncService {
             ..listenedMs = event.durationPlayedMs
             ..playedAt = event.timestamp
             ..deviceId = event.deviceId
+            ..syncSequence = event.sequence
             ..syncEventKey = event.key,
         );
-        importedKeys.add(AnalyticsSyncKey()..key = event.key);
+        importedKeys.add(
+          AnalyticsSyncKey()
+            ..key = event.key
+            ..deviceId = event.deviceId
+            ..sequence = event.sequence!,
+        );
         if (song != null) {
           song.playCount++;
           song.totalListenedMs += event.durationPlayedMs;
@@ -245,13 +259,27 @@ class AnalyticsSyncService {
     }
   }
 
+  static Future<Song?> _findSongByMetadata(
+    Isar isar,
+    AnalyticsTrack track,
+  ) async {
+    for (final title in {track.title, track.title.trim()}) {
+      final candidates = await isar.songs.where().titleEqualTo(title).findAll();
+      for (final song in candidates) {
+        if (_canonicalSongKey(song) == track.canonicalKey) return song;
+      }
+    }
+    return null;
+  }
+
   static Future<void> _requestAtCursor(
     String localDeviceId,
     String peerDeviceId,
     int cursor,
-    AnalyticsPeerSend send,
-  ) async {
-    if (_outstandingRequests[peerDeviceId] == cursor) return;
+    AnalyticsPeerSend send, {
+    bool force = false,
+  }) async {
+    if (!force && _outstandingRequests[peerDeviceId] == cursor) return;
     _outstandingRequests[peerDeviceId] = cursor;
     try {
       await send({
@@ -277,80 +305,53 @@ class AnalyticsSyncService {
   }
 
   static Future<int> _readCursor(String peerDeviceId) async {
-    final cursors = await DbService.isar.analyticsSyncCursors.where().findAll();
-    return cursors
-            .where((entry) => entry.peerDeviceId == peerDeviceId)
-            .firstOrNull
-            ?.cursor ??
-        0;
+    final cursor = await DbService.isar.analyticsSyncCursors
+        .where()
+        .peerDeviceIdEqualTo(peerDeviceId)
+        .findFirst();
+    return cursor?.cursor ?? 0;
   }
 
-  static Future<_LocalAnalyticsSource> _prepareLocalSource(
-    String deviceId,
-  ) async {
+  /// Backfills unassigned local events once, then pages by the composite
+  /// (deviceId, syncSequence) index. The returned high-water mark comes from
+  /// indexed tombstones so pruned rows don't stall future cursors.
+  static Future<int> _prepareLocalSource(String deviceId) async {
     final isar = DbService.isar;
-    return isar.writeTxn(() async {
-      final allEvents = await isar.playEvents.where().findAll();
-      final knownKeys = (await isar.analyticsSyncKeys.where().findAll())
-          .map((entry) => entry.key)
-          .toSet();
-      final sourceEvents = <PlayEvent>[];
-      final newKeys = <AnalyticsSyncKey>[];
-      var highWater = 0;
-      for (final event in allEvents) {
-        if (event.deviceId != null && event.deviceId != deviceId) continue;
-        event.deviceId = deviceId;
-        event.syncEventKey ??= _localEventKey(deviceId, event.id);
-        final sequence = _sequenceForKey(event.syncEventKey!, deviceId);
-        if (sequence == null) {
-          event.syncEventKey = _localEventKey(deviceId, event.id);
-        }
-        final actualSequence = _sequenceForKey(event.syncEventKey!, deviceId)!;
-        highWater = actualSequence > highWater ? actualSequence : highWater;
-        if (knownKeys.add(event.syncEventKey!)) {
-          newKeys.add(AnalyticsSyncKey()..key = event.syncEventKey!);
-        }
-        sourceEvents.add(event);
-      }
-      for (final key in knownKeys) {
-        final sequence = _sequenceForKey(key, deviceId);
-        if (sequence != null && sequence > highWater) highWater = sequence;
-      }
-      if (sourceEvents.isNotEmpty) await isar.playEvents.putAll(sourceEvents);
-      if (newKeys.isNotEmpty) await isar.analyticsSyncKeys.putAll(newKeys);
+    await isar.writeTxn(() async {
+      final unassigned = await isar.playEvents
+          .where()
+          .deviceIdIsNullAnySyncSequence()
+          .findAll();
+      if (unassigned.isEmpty) return;
 
-      final events =
-          sourceEvents
-              .map(
-                (event) => AnalyticsSyncEvent(
-                  key: event.syncEventKey!,
-                  deviceId: deviceId,
-                  sequence: _sequenceForKey(event.syncEventKey!, deviceId)!,
-                  timestamp: event.playedAt,
-                  durationPlayedMs: event.listenedMs < 0 ? 0 : event.listenedMs,
-                  track: AnalyticsTrack(
-                    title: event.songTitle,
-                    artist: event.artist,
-                    album: event.album,
-                    durationMs: event.durationMs,
-                  ),
-                ),
-              )
-              .toList(growable: false)
-            ..sort((a, b) => a.sequence!.compareTo(b.sequence!));
-      return _LocalAnalyticsSource(events: events, highWater: highWater);
+      final keys = <AnalyticsSyncKey>[];
+      for (final event in unassigned) {
+        final sequence = event.id;
+        event
+          ..deviceId = deviceId
+          ..syncSequence = sequence
+          ..syncEventKey = _localEventKey(deviceId, sequence);
+        keys.add(
+          AnalyticsSyncKey()
+            ..key = event.syncEventKey!
+            ..deviceId = deviceId
+            ..sequence = sequence,
+        );
+      }
+      await isar.playEvents.putAll(unassigned);
+      await isar.analyticsSyncKeys.putAll(keys);
     });
+
+    final highWaterKey = await isar.analyticsSyncKeys
+        .where()
+        .deviceIdEqualToAnySequence(deviceId)
+        .sortBySequenceDesc()
+        .findFirst();
+    return highWaterKey?.sequence ?? 0;
   }
 
   static String _localEventKey(String deviceId, int localId) =>
       '$deviceId:$localId';
-
-  static int? _sequenceForKey(String key, String deviceId) {
-    final prefix = '$deviceId:';
-    if (!key.startsWith(prefix)) return null;
-    final sequence = int.tryParse(key.substring(prefix.length));
-    return sequence != null && sequence > 0 ? sequence : null;
-  }
 
   static String _canonicalSongKey(Song song) => AnalyticsTrack(
     title: song.title,
@@ -358,11 +359,4 @@ class AnalyticsSyncService {
     album: song.album,
     durationMs: song.duration,
   ).canonicalKey;
-}
-
-class _LocalAnalyticsSource {
-  const _LocalAnalyticsSource({required this.events, required this.highWater});
-
-  final List<AnalyticsSyncEvent> events;
-  final int highWater;
 }

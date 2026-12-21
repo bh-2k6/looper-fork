@@ -392,13 +392,23 @@ class ConnectPairingService {
     String deviceId,
     Map<String, dynamic> message,
   ) async {
+    await trySendToAuthenticatedDevice(deviceId, message);
+  }
+
+  /// Sends only when a live authenticated socket exists. Unlike
+  /// [sendToAuthenticatedDevice], the boolean lets sync report disconnects
+  /// without changing the existing method's silent-return contract.
+  Future<bool> trySendToAuthenticatedDevice(
+    String deviceId,
+    Map<String, dynamic> message,
+  ) async {
     for (final entry in _authenticatedSockets.entries) {
       if (entry.value == deviceId && entry.key.readyState == WebSocket.open) {
         entry.key.add(jsonEncode(message));
-        return;
+        return true;
       }
     }
-    throw StateError('No authenticated Connect socket for $deviceId.');
+    return false;
   }
 
   Future<void> broadcastToAuthenticatedPeers(
@@ -662,7 +672,7 @@ class ConnectPairingService {
                 (_authenticatedMessageTails[socket] ?? Future<void>.value())
                     .then((_) => handler(deviceId, data))
                     .catchError((Object error, StackTrace stack) {
-                      LoggerHelper.write(
+                      return LoggerHelper.write(
                         'Authenticated Connect message failed for $deviceId.',
                         error,
                         stack,
@@ -692,7 +702,7 @@ class ConnectPairingService {
       if (sessionHandler != null) {
         unawaited(
           sessionHandler(deviceId).catchError((Object error, StackTrace stack) {
-            LoggerHelper.write(
+            return LoggerHelper.write(
               'Authenticated Connect session setup failed for $deviceId.',
               error,
               stack,

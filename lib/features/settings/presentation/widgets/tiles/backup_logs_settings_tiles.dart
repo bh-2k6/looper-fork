@@ -15,15 +15,12 @@ class SyncAnalyticsPeersTile extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context)!;
     return ListTile(
-      title: Text('Sync listening history', style: _tileTitleStyle()),
+      title: Text(l10n.syncAnalyticsPeersTitle, style: _tileTitleStyle()),
       subtitle: settingsDesc(
         context,
-        Text(
-          'Exchange play history with currently connected Looper Connect '
-          'devices. Reconnects resume from the last synced event.',
-          style: _tileSubtitleStyle(),
-        ),
+        Text(l10n.syncAnalyticsPeersDescription, style: _tileSubtitleStyle()),
       ),
       trailing: const Icon(
         LucideIcons.chevronRight,
@@ -33,23 +30,19 @@ class SyncAnalyticsPeersTile extends ConsumerWidget {
       onTap: () async {
         AppHaptics.light();
         try {
-          final peerCount = await ConnectRuntime.instance
-              .syncAnalyticsWithPeers();
+          await ConnectRuntime.instance.syncAnalyticsWithPeers();
           if (!context.mounted) return;
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text('Analytics sync started with $peerCount peer(s).'),
+              content: Text(l10n.analyticsSyncStarted),
               behavior: SnackBarBehavior.floating,
             ),
           );
-        } catch (error) {
+        } catch (_) {
           if (!context.mounted) return;
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text(
-                'Analytics sync unavailable. Enable Looper Connect and connect '
-                'a paired device. ($error)',
-              ),
+              content: Text(l10n.analyticsSyncUnavailable),
               backgroundColor: Colors.red.shade800,
               behavior: SnackBarBehavior.floating,
             ),
