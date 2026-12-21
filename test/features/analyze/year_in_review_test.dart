@@ -4,15 +4,11 @@ import 'package:looper_player/features/library/domain/models/models.dart';
 
 void main() {
   group('YearInReview', () {
-    test('selects the earliest event at the Jan 1 boundary', () {
+    test('uses the year boundaries and selects the earliest intro track', () {
       final review = YearInReview.fromEvents(
         year: 2025,
         events: [
-          _event(
-            id: 2,
-            title: 'Boundary track',
-            playedAt: DateTime(2025, 1, 1),
-          ),
+          _event(id: 2, title: 'Opening track', playedAt: DateTime(2025, 1, 1)),
           _event(
             id: 1,
             title: 'Previous year',
@@ -27,13 +23,13 @@ void main() {
         ],
       );
 
-      expect(review.introTrack?.title, 'Boundary track');
+      expect(review.introTrack?.title, 'Opening track');
       expect(review.introTrack?.timestamp, DateTime(2025, 1, 1));
       expect(review.playCount, 2);
     });
 
     test(
-      'aggregates year totals, normalized rankings, and all month buckets',
+      'aggregates totals and normalized track, artist, and album rankings',
       () {
         final review = YearInReview.fromEvents(
           year: 2025,
@@ -72,66 +68,93 @@ void main() {
         expect(review.topTracks.first.playCount, 2);
         expect(review.topTracks.first.totalListeningMs, 180000);
         expect(review.topArtists.single.name.toLowerCase(), 'nova');
+        expect(review.topArtists.single.playCount, 3);
         expect(review.topAlbums.single.album?.toLowerCase(), 'night drive');
-        expect(review.months, hasLength(12));
-        expect(review.months[0].playCount, 2);
-        expect(review.months[0].totalListeningMs, 180000);
-        expect(review.months[1].playCount, 0);
-        expect(review.months[2].playCount, 1);
+        expect(review.topAlbums.single.playCount, 3);
       },
     );
 
+    test('builds twelve monthly buckets and monthly receipt rankings', () {
+      final review = YearInReview.fromEvents(
+        year: 2025,
+        events: [
+          _event(
+            id: 1,
+            title: 'January favorite',
+            artist: 'Artist A',
+            album: 'Album A',
+            listenedMs: 120000,
+            playedAt: DateTime(2025, 1, 4),
+          ),
+          _event(
+            id: 2,
+            title: 'January favorite',
+            artist: 'Artist A',
+            album: 'Album A',
+            listenedMs: 60000,
+            playedAt: DateTime(2025, 1, 8),
+          ),
+          _event(
+            id: 3,
+            title: 'March track',
+            artist: 'Artist B',
+            album: 'Album B',
+            listenedMs: 30000,
+            playedAt: DateTime(2025, 3, 10),
+          ),
+        ],
+      );
+
+      expect(review.months, hasLength(12));
+      expect(review.months[0].playCount, 2);
+      expect(review.months[0].totalListeningMs, 180000);
+      expect(review.months[0].topTracks.single.title, 'January favorite');
+      expect(review.months[0].topArtists.single.name, 'Artist A');
+      expect(review.months[0].topAlbums.single.album, 'Album A');
+      expect(review.months[1].playCount, 0);
+      expect(review.months[1].topTracks, isEmpty);
+      expect(review.months[2].playCount, 1);
+    });
+
     test(
-      'splits multi-artist listening and play credits without duplication',
+      'deduplicates repeated event ids and clamps negative listening time',
       () {
         final review = YearInReview.fromEvents(
           year: 2025,
           events: [
             _event(
               id: 1,
-              title: 'Collaboration',
-              artist: 'Artist A, Artist B feat. Artist C',
-              listenedMs: 120001,
-              playedAt: DateTime(2025, 6, 12),
+              title: 'Counted once',
+              listenedMs: 50000,
+              playedAt: DateTime(2025, 2, 1),
+            ),
+            _event(
+              id: 1,
+              title: 'Duplicate row',
+              listenedMs: 90000,
+              playedAt: DateTime(2025, 2, 1),
+            ),
+            _event(
+              id: 2,
+              title: 'Negative duration',
+              listenedMs: -100,
+              playedAt: DateTime(2025, 2, 2),
             ),
           ],
         );
-        final creditedDuration = review.topArtists.fold<int>(
-          0,
-          (sum, artist) => sum + artist.totalListeningMs,
-        );
-        final creditedPlays = review.topArtists.fold<double>(
-          0,
-          (sum, artist) => sum + artist.playCredit,
-        );
-        final month = review.months[5];
-        final monthlyCreditedDuration = month.topArtists.fold<int>(
-          0,
-          (sum, artist) => sum + artist.totalListeningMs,
-        );
 
-        expect(review.topArtists, hasLength(3));
-        expect(creditedDuration, 120001);
-        expect(creditedPlays, closeTo(1, 0.000001));
-        expect(monthlyCreditedDuration, 120001);
-        expect(
-          review.topArtists.fold<double>(
-            0,
-            (sum, artist) => sum + artist.share,
-          ),
-          closeTo(1, 0.000001),
-        );
-        expect(review.topArtists.map((artist) => artist.name), [
-          'Artist A',
-          'Artist B',
-          'Artist C',
+        expect(review.playCount, 2);
+        expect(review.totalListeningMs, 50000);
+        expect(review.topTracks.map((track) => track.title), [
+          'Counted once',
+          'Negative duration',
         ]);
       },
     );
   });
 
   group('YearInReviewComparison', () {
-    test('compares listening time and top track/artist overlap', () {
+    test('compares listening time and shared/new top rankings', () {
       final current = YearInReview.fromEvents(
         year: 2025,
         events: [
@@ -174,7 +197,7 @@ void main() {
       expect(comparison.newTopArtistNames, contains('New Artist'));
     });
 
-    test('gracefully represents a missing prior year', () {
+    test('handles a missing prior year', () {
       final current = YearInReview.fromEvents(
         year: 2025,
         events: [
@@ -199,7 +222,7 @@ void main() {
 
   group('YearInReview genres', () {
     test(
-      'normalizes multi-genre tags, weights credits, and picks the most-played local preview',
+      'normalizes genre tags and uses matching local metadata as fallback',
       () {
         final mostPlayed = _song(
           id: 1,
@@ -249,7 +272,7 @@ void main() {
         );
         final rock = review.topGenres.first;
 
-        expect(parseAnalyticsGenres(' Rock ; indie, ROCK / '), [
+        expect(parseYearReviewGenres(' Rock ; indie, ROCK / '), [
           'Rock',
           'indie',
         ]);
@@ -257,6 +280,7 @@ void main() {
         expect(rock.totalListeningMs, 120000);
         expect(rock.playCredit, closeTo(2, 0.000001));
         expect(rock.share, closeTo(0.8, 0.000001));
+        // Preview ordering prefers the track heard on more separate plays.
         expect(rock.previewCandidates.first.path, mostPlayed.path);
         expect(
           review.topGenres.fold<int>(
@@ -267,10 +291,37 @@ void main() {
         );
       },
     );
+
+    test(
+      'skips missing preview candidates and retains available fallbacks',
+      () async {
+        final missing = _song(
+          id: 1,
+          path: '/missing.mp3',
+          title: 'Missing',
+          artist: 'Artist',
+          album: 'Album',
+        );
+        final available = _song(
+          id: 2,
+          path: '/available.mp3',
+          title: 'Available',
+          artist: 'Artist',
+          album: 'Album',
+        );
+
+        final candidates = await availableGenrePreviewSongs([
+          missing,
+          available,
+        ], isAvailable: (path) async => path == available.path);
+
+        expect(candidates, [available]);
+      },
+    );
   });
 
   group('ListeningAge', () {
-    test('calculates a duration-weighted average release year', () {
+    test('calculates a duration-weighted release age from distinct tracks', () {
       final olderSong = _song(
         id: 1,
         path: '/local/older.mp3',
@@ -312,111 +363,99 @@ void main() {
       );
 
       expect(review.listeningAge?.averageReleaseYear, closeTo(2002.5, 0.0001));
-      expect(review.listeningAge?.eraLabel, '00s Crate Digger');
+      expect(review.listeningAge?.eraDecade, 2000);
       expect(review.listeningAge?.distinctTrackCount, 2);
     });
 
-    test(
-      'omits the listening age when release-year metadata is insufficient',
-      () {
-        final valid = _song(
-          id: 1,
-          path: '/local/valid.mp3',
-          title: 'Valid Year',
-          artist: 'Artist',
-          album: 'Album',
-          year: 1998,
-        );
-        final invalid = _song(
-          id: 2,
-          path: '/local/invalid.mp3',
-          title: 'Invalid Year',
-          artist: 'Artist',
-          album: 'Album',
-          year: 2099,
-        );
-        final review = YearInReview.fromEvents(
-          year: 2025,
-          currentYear: 2026,
-          localSongs: [valid, invalid],
-          events: [
-            _event(
-              id: 1,
-              title: valid.title,
-              artist: valid.artist,
-              album: valid.album,
-              listenedMs: 100000,
-              playedAt: DateTime(2025, 1, 1),
-            ),
-            _event(
-              id: 2,
-              title: invalid.title,
-              artist: invalid.artist,
-              album: invalid.album,
-              listenedMs: 100000,
-              playedAt: DateTime(2025, 1, 2),
-            ),
-          ],
-        );
+    test('omits the age if fewer than two valid local release years match', () {
+      final valid = _song(
+        id: 1,
+        path: '/local/valid.mp3',
+        title: 'Valid Year',
+        artist: 'Artist',
+        album: 'Album',
+        year: 1998,
+      );
+      final invalid = _song(
+        id: 2,
+        path: '/local/invalid.mp3',
+        title: 'Invalid Year',
+        artist: 'Artist',
+        album: 'Album',
+        year: 2099,
+      );
+      final review = YearInReview.fromEvents(
+        year: 2025,
+        currentYear: 2026,
+        localSongs: [valid, invalid],
+        events: [
+          _event(
+            id: 1,
+            title: valid.title,
+            artist: valid.artist,
+            album: valid.album,
+            listenedMs: 100000,
+            playedAt: DateTime(2025, 1, 1),
+          ),
+          _event(
+            id: 2,
+            title: invalid.title,
+            artist: invalid.artist,
+            album: invalid.album,
+            listenedMs: 100000,
+            playedAt: DateTime(2025, 1, 2),
+          ),
+        ],
+      );
 
-        expect(review.listeningAge, isNull);
-      },
-    );
+      expect(review.listeningAge, isNull);
+    });
   });
 
   group('SoundStatus and yearbook title', () {
-    test('combines peak periods with genres and repeats deterministically', () {
-      final repeatedLateNightEvents = [
-        _event(
-          id: 1,
-          title: 'Looped Track',
-          artist: 'Artist',
-          listenedMs: 120000,
-          playedAt: DateTime(2025, 6, 1, 23),
-        ),
-        _event(
-          id: 2,
-          title: 'Looped Track',
-          artist: 'Artist',
-          listenedMs: 120000,
-          playedAt: DateTime(2025, 6, 2, 22),
-        ),
-      ];
-      final status = deriveSoundStatus(
-        events: repeatedLateNightEvents,
-        topGenre: 'indie',
-      )!;
-      final firstTitle = buildYearBookTitle(
-        year: 2025,
-        topGenre: 'indie',
-        listeningAge: null,
-        soundStatus: status,
-      );
-      final secondTitle = buildYearBookTitle(
-        year: 2025,
-        topGenre: 'indie',
-        listeningAge: null,
-        soundStatus: deriveSoundStatus(
-          events: repeatedLateNightEvents,
-          topGenre: 'indie',
-        ),
-      );
+    test(
+      'combines peak listening period, genre, repeats, and title inputs',
+      () {
+        final repeatedEvents = [
+          _event(
+            id: 1,
+            title: 'Looped Track',
+            artist: 'Artist',
+            genre: 'indie',
+            listenedMs: 120000,
+            playedAt: DateTime(2025, 6, 1, 23),
+          ),
+          _event(
+            id: 2,
+            title: 'Looped Track',
+            artist: 'Artist',
+            genre: 'indie',
+            listenedMs: 120000,
+            playedAt: DateTime(2025, 6, 2, 22),
+          ),
+        ];
+        final review = YearInReview.fromEvents(
+          year: 2025,
+          events: repeatedEvents,
+        );
 
-      expect(status.peakPeriod, ListeningPeriod.lateNight);
-      expect(status.label, 'Late-Night Indie Looper');
-      expect(status.repeatRatio, 0.5);
-      expect(firstTitle, '2025: Late-Night Indie Chapters');
-      expect(secondTitle, firstTitle);
-    });
+        expect(review.soundStatus?.peakPeriod, ListeningPeriod.lateNight);
+        expect(review.soundStatus?.repeatRatio, 0.5);
+        expect(review.soundStatus?.genre, 'indie');
+        expect(review.bookTitle?.year, 2025);
+        expect(review.bookTitle?.genre, 'indie');
+        expect(review.bookTitle?.peakPeriod, ListeningPeriod.lateNight);
+      },
+    );
 
     test(
-      'uses each daypart and a repeat-based persona when genre is absent',
+      'classifies all dayparts and uses play starts when durations are zero',
       () {
         final cases = {
-          6: (ListeningPeriod.morning, 'Morning Sound Seeker'),
-          13: (ListeningPeriod.afternoon, 'Afternoon Sound Seeker'),
-          18: (ListeningPeriod.evening, 'Evening Sound Seeker'),
-          22: (ListeningPeriod.lateNight, 'Late-Night Sound Seeker'),
+          6: ListeningPeriod.morning,
+          13: ListeningPeriod.afternoon,
+          18: ListeningPeriod.evening,
+          22: ListeningPeriod.lateNight,
         };
         for (final entry in cases.entries) {
           final status = deriveSoundStatus(
@@ -424,41 +463,22 @@ void main() {
               _event(
                 id: entry.key,
                 title: 'Track ${entry.key}',
-                listenedMs: 30000,
                 playedAt: DateTime(2025, 4, 1, entry.key),
               ),
             ],
           )!;
-          expect(status.peakPeriod, entry.value.$1);
-          expect(status.label, entry.value.$2);
-          expect(
-            buildYearBookTitle(
-              year: 2025,
-              topGenre: null,
-              listeningAge: null,
-              soundStatus: status,
-            ),
-            '2025: ${entry.value.$1.label} Listening Chapters',
-          );
+          expect(status.peakPeriod, entry.value);
+          expect(status.repeatRatio, 0);
         }
 
         final repeatStatus = deriveSoundStatus(
           events: [
-            _event(
-              id: 10,
-              title: 'Repeat',
-              listenedMs: 30000,
-              playedAt: DateTime(2025, 4, 1, 14),
-            ),
-            _event(
-              id: 11,
-              title: 'Repeat',
-              listenedMs: 30000,
-              playedAt: DateTime(2025, 4, 2, 14),
-            ),
+            _event(id: 10, title: 'Repeat', playedAt: DateTime(2025, 4, 1, 14)),
+            _event(id: 11, title: 'Repeat', playedAt: DateTime(2025, 4, 2, 14)),
           ],
         )!;
-        expect(repeatStatus.label, 'Afternoon Deep Diver');
+        expect(repeatStatus.peakPeriod, ListeningPeriod.afternoon);
+        expect(repeatStatus.repeatRatio, 0.5);
       },
     );
   });
@@ -481,15 +501,14 @@ PlayEvent _event({
   ..genre = genre
   ..durationMs = 240000
   ..listenedMs = listenedMs
-  ..playedAt = playedAt
-  ..syncEventKey = 'test-device:$id';
+  ..playedAt = playedAt;
 
 Song _song({
   required int id,
   required String path,
   required String title,
-  required String artist,
-  required String album,
+  String? artist,
+  String? album,
   String? genre,
   int? year,
 }) => Song()

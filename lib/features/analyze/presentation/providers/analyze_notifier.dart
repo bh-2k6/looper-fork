@@ -18,8 +18,7 @@ Stream<List<PlayEvent>> playEvents(Ref ref) {
       .watch(fireImmediately: true);
 }
 
-/// Year-bounded play-event stream for the year-in-review report. Isar watches
-/// the indexed timestamp range, so Connect delta inserts refresh the report.
+/// Year-bounded play-event stream for the year-in-review report.
 @riverpod
 Stream<List<PlayEvent>> yearPlayEvents(Ref ref, int year) {
   final start = DateTime(year);
@@ -57,7 +56,7 @@ class AnalyzeTopSongsLimit extends _$AnalyzeTopSongsLimit {
   void set(int value) => state = value;
 }
 
-/// Selected local-calendar year for the year-in-review cards.
+/// Selected local-calendar year for the year-in-review report.
 @Riverpod(keepAlive: true)
 class AnalyzeSelectedYear extends _$AnalyzeSelectedYear {
   @override

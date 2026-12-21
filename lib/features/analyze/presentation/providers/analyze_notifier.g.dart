@@ -58,14 +58,12 @@ final class PlayEventsProvider
 
 String _$playEventsHash() => r'f11aa86418279250d0e533e390dce8da5c834d01';
 
-/// Year-bounded play-event stream for the year-in-review report. Isar watches
-/// the indexed timestamp range, so Connect delta inserts refresh the report.
+/// Year-bounded play-event stream for the year-in-review report.
 
 @ProviderFor(yearPlayEvents)
 final yearPlayEventsProvider = YearPlayEventsFamily._();
 
-/// Year-bounded play-event stream for the year-in-review report. Isar watches
-/// the indexed timestamp range, so Connect delta inserts refresh the report.
+/// Year-bounded play-event stream for the year-in-review report.
 
 final class YearPlayEventsProvider
     extends
@@ -75,8 +73,7 @@ final class YearPlayEventsProvider
           Stream<List<PlayEvent>>
         >
     with $FutureModifier<List<PlayEvent>>, $StreamProvider<List<PlayEvent>> {
-  /// Year-bounded play-event stream for the year-in-review report. Isar watches
-  /// the indexed timestamp range, so Connect delta inserts refresh the report.
+  /// Year-bounded play-event stream for the year-in-review report.
   YearPlayEventsProvider._({
     required YearPlayEventsFamily super.from,
     required int super.argument,
@@ -123,8 +120,7 @@ final class YearPlayEventsProvider
 
 String _$yearPlayEventsHash() => r'613effd3f5db86361da280fdb7a7bc01d57ff335';
 
-/// Year-bounded play-event stream for the year-in-review report. Isar watches
-/// the indexed timestamp range, so Connect delta inserts refresh the report.
+/// Year-bounded play-event stream for the year-in-review report.
 
 final class YearPlayEventsFamily extends $Family
     with $FunctionalFamilyOverride<Stream<List<PlayEvent>>, int> {
@@ -137,8 +133,7 @@ final class YearPlayEventsFamily extends $Family
         isAutoDispose: true,
       );
 
-  /// Year-bounded play-event stream for the year-in-review report. Isar watches
-  /// the indexed timestamp range, so Connect delta inserts refresh the report.
+  /// Year-bounded play-event stream for the year-in-review report.
 
   YearPlayEventsProvider call(int year) =>
       YearPlayEventsProvider._(argument: year, from: this);
@@ -259,15 +254,15 @@ abstract class _$AnalyzeTopSongsLimit extends $Notifier<int> {
   }
 }
 
-/// Selected local-calendar year for the year-in-review cards.
+/// Selected local-calendar year for the year-in-review report.
 
 @ProviderFor(AnalyzeSelectedYear)
 final analyzeSelectedYearProvider = AnalyzeSelectedYearProvider._();
 
-/// Selected local-calendar year for the year-in-review cards.
+/// Selected local-calendar year for the year-in-review report.
 final class AnalyzeSelectedYearProvider
     extends $NotifierProvider<AnalyzeSelectedYear, int> {
-  /// Selected local-calendar year for the year-in-review cards.
+  /// Selected local-calendar year for the year-in-review report.
   AnalyzeSelectedYearProvider._()
     : super(
         from: null,
@@ -298,7 +293,7 @@ final class AnalyzeSelectedYearProvider
 String _$analyzeSelectedYearHash() =>
     r'9ccc5c6c0fc04ad70aa62b025bfbf371feccb562';
 
-/// Selected local-calendar year for the year-in-review cards.
+/// Selected local-calendar year for the year-in-review report.
 
 abstract class _$AnalyzeSelectedYear extends $Notifier<int> {
   int build();
