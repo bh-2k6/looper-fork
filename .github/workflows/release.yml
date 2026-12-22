@@ -70,7 +70,7 @@ jobs:
   # Secrets live in the `release` environment, which needs owner approval.
   build-android:
     needs: prepare
-    if: inputs.platforms == 'all' || inputs.platforms == 'android'
+    if: github.event_name == 'push' || inputs.platforms == 'all' || inputs.platforms == 'android'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     environment: release
@@ -202,7 +202,7 @@ jobs:
   # 22.04 keeps the glibc floor at 2.35.
   build-linux:
     needs: prepare
-    if: inputs.platforms == 'all' || inputs.platforms == 'linux'
+    if: github.event_name == 'push' || inputs.platforms == 'all' || inputs.platforms == 'linux'
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     env:
@@ -277,7 +277,7 @@ jobs:
   # Flutter can only build Windows apps on Windows. No secrets needed.
   build-windows:
     needs: prepare
-    if: inputs.platforms == 'all' || inputs.platforms == 'windows'
+    if: github.event_name == 'push' || inputs.platforms == 'all' || inputs.platforms == 'windows'
     runs-on: windows-latest
     timeout-minutes: 75
     defaults:
@@ -385,6 +385,7 @@ jobs:
     if: >-
       always() && (inputs.release_tag != '' || github.event_name == 'push') &&
       needs.prepare.result == 'success' &&
+      (needs.build-android.result == 'success' || needs.build-linux.result == 'success' || needs.build-windows.result == 'success') &&
       needs.build-android.result != 'failure' &&
       needs.build-android.result != 'cancelled' &&
       needs.build-linux.result != 'failure' &&
