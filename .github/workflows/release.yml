@@ -48,7 +48,7 @@ jobs:
       - name: Check version and release tag
         id: check
         env:
-          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_TAG: ${{ inputs.release_tag || (github.event_name == 'push' && 'latest' || '') }}
         run: |
           version=$(sed -n 's/^version: *\([^+ ]*\).*/\1/p' pubspec.yaml)
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -383,7 +383,7 @@ jobs:
   publish-release:
     needs: [prepare, build-android, build-linux, build-windows]
     if: >-
-      always() && inputs.release_tag != '' &&
+      always() && (inputs.release_tag != '' || github.event_name == 'push') &&
       needs.prepare.result == 'success' &&
       needs.build-android.result != 'failure' &&
       needs.build-android.result != 'cancelled' &&
@@ -438,7 +438,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          TAG_NAME: ${{ inputs.release_tag }}
+          TAG_NAME: ${{ inputs.release_tag || (github.event_name == 'push' && 'latest' || '') }}
         run: |
           notes="src/media/release-notes/${TAG_NAME}.md"
           generate=""
@@ -458,9 +458,33 @@ jobs:
           EOF
           fi
 
+          normalize_latest() {
+            rm -rf /tmp/staged
+            mkdir -p /tmp/staged
+            for src in release-binaries/*; do
+              [ -f "$src" ] || continue
+              base="$(basename "$src")"
+              case "$base" in
+                SHA256SUMS*)                continue ;;
+                *v3.3.0*offline-release.apk) dst="${base/v3.3.0/latest}" ;;
+                *_3.3.0_*)                  dst="${base/_3.3.0_/_latest_}" ;;
+                *-3.3.0-*)                  dst="${base/-3.3.0-/-latest-}" ;;
+                *)                          dst="$base" ;;
+              esac
+              cp -f "$src" "/tmp/staged/$dst"
+            done
+            (cd /tmp/staged && sha256sum -- * > SHA256SUMS-latest.txt)
+            gh release upload latest /tmp/staged/* --clobber
+            gh release edit latest --latest
+            gh release view latest --json assets \
+              --jq '.assets[].name | select(test("v?3\\.3\\.0"))' |
+              xargs -r -I{} gh release delete-asset latest "{}" --yes
+          }
+
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
             gh release upload "$TAG_NAME" release-binaries/* --clobber
             [ -z "$generate" ] && gh release edit "$TAG_NAME" --notes-file "$notes"
+            [ "$TAG_NAME" = "latest" ] && normalize_latest
             exit 0
           fi
 
