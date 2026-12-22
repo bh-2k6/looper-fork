@@ -211,8 +211,10 @@ class ConnectRuntime extends ChangeNotifier {
     if (await LocalJsonStore.read(_enabledKey) != true) return;
     try {
       await start();
-    } catch (_) {
-      await LocalJsonStore.write(_enabledKey, false);
+    } catch (error) {
+      // Keep _enabledKey true so a transient startup failure never disables Connect.
+      lastError = 'Waiting to start Looper Connect: $error';
+      notifyListeners();
     }
   }
 
